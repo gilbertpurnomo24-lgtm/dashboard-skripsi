@@ -39,11 +39,16 @@ import mysql_source
 # =====================================================================
 BASE_DIR = Path(__file__).resolve().parent
 
-# Nama file yang dicari otomatis (di folder dashboard, folder induknya,
-# dan di dalam folder output_etl).
-# Nama tampilan aplikasi. Kunci = isi kolom app_name di dataset.
-# Ganti nilainya kalau mau memakai nama asli (misalnya "Kredivo").
+# Kode internal aplikasi di database (Dim_Application.app_code) -> nama tampilan.
+# Kode X/Y/Z tetap dipakai sebagai identifier internal (filter, groupby, join);
+# seluruh tampilan dashboard memakai nama asli lewat app_label().
 APP_LABELS = {"X": "Kredivo", "Y": "AdaKami", "Z": "Indodana"}
+
+# Sumber sentimen = hasil PREDIKSI model pada data uji (bukan rating bintang).
+SOURCE_SVM = "Prediksi SVM (data uji)"
+SOURCE_XLM = "Prediksi XLM-RoBERTa (data uji)"
+SOURCE_OPTIONS = [SOURCE_SVM, SOURCE_XLM]
+PAGES_WITH_SOURCE = ("Beranda", "Perbandingan Aplikasi")  # hanya halaman ini yang menampilkan pemilih sumber
 
 SENTIMENTS = ["positif", "negatif", "netral"]
 SENT_TITLE = {"positif": "Positif", "negatif": "Negatif", "netral": "Netral"}
@@ -63,6 +68,85 @@ STOPWORDS = set(
     ga enggak tdk gk si para se
     """.split()
 )
+
+def fmt(n) -> str:
+    """Angka bulat dengan pemisah ribuan titik (format Indonesia)."""
+    try:
+        return f"{int(round(float(n))):,}".replace(",", ".")
+    except (TypeError, ValueError):
+        return "-"
+
+
+def pct(v, digits: int = 1) -> str:
+    """Persentase dengan koma desimal (format Indonesia)."""
+    try:
+        return f"{float(v):.{digits}f}%".replace(".", ",")
+    except (TypeError, ValueError):
+        return "-"
+
+
+def app_label(code) -> str:
+    """Nama aplikasi asli untuk kode internal (X/Y/Z). Kode tak dikenal ditampilkan apa adanya."""
+    return APP_LABELS.get(str(code), str(code))
+
+
+# Konfigurasi grafik yang seragam agar legend, toolbar, judul, dan axis tidak saling menimpa:
+#  - judul di kiri atas, toolbar Plotly di kanan atas (ruang atas dicadangkan lewat margin),
+#  - legend SELALU di bawah area plot (tidak pernah di atas, tempat toolbar berada),
+#  - toolbar disederhanakan (zoom, pan, reset, unduh PNG), tombol lasso/select dihapus.
+PLOT_CONFIG = {
+    "displaylogo": False,
+    "responsive": True,
+    "modeBarButtonsToRemove": ["lasso2d", "select2d", "autoScale2d", "toggleSpikelines"],
+}
+FONT_FAMILY = "Source Sans Pro, Segoe UI, Helvetica, Arial, sans-serif"
+
+
+def style_fig(fig: go.Figure, height: int, *, title: str | None = None, legend: bool = True,
+              x_title: str | None = None, y_title: str | None = None,
+              left: int = 64, right: int = 28, bottom: int | None = None,
+              legend_offset: int | None = None) -> go.Figure:
+    """Terapkan layout standar ke semua grafik Plotly di dashboard.
+
+    legend_offset = jarak legend di bawah garis axis X (dalam piksel). Legend dihitung dalam
+    piksel supaya tidak menabrak tick label / judul axis berapa pun tinggi grafiknya.
+    """
+    top = 56 if title else 40                      # ruang untuk judul + toolbar (tidak memakai ruang legend)
+    if legend_offset is None:
+        legend_offset = 70 if x_title else 48      # tick label (+ judul axis) lebih dulu, baru legend
+    if bottom is None:
+        bottom = (legend_offset + 40) if legend else (56 if x_title else 40)
+    plot_h = max(height - top - bottom, 80)
+    fig.update_layout(
+        height=height,
+        autosize=True,
+        margin=dict(l=left, r=right, t=top, b=bottom, pad=4),
+        font=dict(family=FONT_FAMILY, size=13, color="#1B2236"),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        showlegend=legend,
+        legend=dict(orientation="h", xanchor="center", x=0.5, yanchor="top", y=-(legend_offset / plot_h),
+                    title_text="", font=dict(size=13), itemsizing="constant", traceorder="normal",
+                    bgcolor="rgba(0,0,0,0)"),
+        title=dict(text=f"<b>{title}</b>", x=0.0, xanchor="left", y=0.97, yanchor="top",
+                   font=dict(size=15), pad=dict(l=4, t=4)) if title else None,
+        modebar=dict(orientation="h", bgcolor="rgba(255,255,255,0.0)"),
+        hoverlabel=dict(font_size=13),
+    )
+    fig.update_xaxes(automargin=True, ticks="outside", ticklen=4, showline=True,
+                     linecolor="#C9D0DD", gridcolor="#EEF1F6", title_standoff=10)
+    fig.update_yaxes(automargin=True, ticks="outside", ticklen=4, showline=True,
+                     linecolor="#C9D0DD", gridcolor="#EEF1F6", title_standoff=10)
+    if x_title is not None:
+        fig.update_xaxes(title_text=x_title)
+    if y_title is not None:
+        fig.update_yaxes(title_text=y_title)
+    return fig
+
+
+def show_chart(fig: go.Figure, key: str | None = None) -> None:
+    st.plotly_chart(fig, width="stretch", config=PLOT_CONFIG, key=key)
+
 
 st.set_page_config(
     page_title="Sentimen Paylater",
@@ -162,6 +246,22 @@ st.markdown(
     .keyword-word { font-size:1.25rem; font-weight:800; color:#1B2236; overflow-wrap:anywhere; }
     .keyword-count { font-size:.88rem; color:#5A6478; margin-top:8px; }
     .keyword-count strong { color:#1B2236; }
+
+    /* ---- Tata letak: grafik & kartu proporsional dan tidak keluar dari container ---- */
+    [data-testid="stPlotlyChart"] { width: 100%; max-width: 100%; overflow: hidden; }
+    [data-testid="stHorizontalBlock"] { gap: 1rem; }
+    [data-testid="stVerticalBlockBorderWrapper"] { overflow: hidden; }
+    .page-title { line-height: 1.2; overflow-wrap: anywhere; }
+    .kpi { min-height: 118px; box-sizing: border-box; }
+    .kpi .val { overflow-wrap: anywhere; }
+    .kpi .lbl, .kpi .sub { overflow-wrap: anywhere; }
+    [data-testid="stDataFrame"] { max-width: 100%; }
+    @media (max-width: 900px) {
+        .block-container { padding-left: 1rem !important; padding-right: 1rem !important; }
+        .page-title { font-size: 1.6rem; }
+        .kpi .val { font-size: 1.7rem; }
+        .keyword-card { flex-basis: 160px; min-width: 160px; }
+    }
 </style>
 """,
     unsafe_allow_html=True,
@@ -172,22 +272,6 @@ st.markdown(
 # 2b. LOGIN (st.login bawaan Streamlit + Google) DAN PERAN PENGGUNA
 # =====================================================================
 db.init_db()
-
-
-def fmt(value):
-    try:
-        return f"{int(value):,}".replace(",", ".")
-    except (TypeError, ValueError):
-        return "0"
-
-def pct(value):
-    try:
-        return f"{float(value):.1f}%"
-    except (TypeError, ValueError):
-        return "0.0%"
-
-def app_label(code):
-    return str(code)
 
 
 def _secret(key, default=None):
@@ -325,9 +409,11 @@ def login_gate() -> dict:
 USER = login_gate()
 IS_ADMIN = USER["role"] == "admin"
 
-
 # =====================================================================
 # 3. MUAT DATA DARI TiDB CLOUD
+#    Dashboard hanya memakai DATA UJI (Model_Predictions) dan sentimen dari
+#    HASIL PREDIKSI model terhadap teks ulasan. Rating bintang (score) dan
+#    label hasil konversi rating TIDAK dipakai sebagai sentimen dashboard.
 # =====================================================================
 
 if not mysql_source.configured():
@@ -336,46 +422,75 @@ if not mysql_source.configured():
 
 try:
     db.init_db()
-    full_df = mysql_source.load_reviews()
+    full_df = mysql_source.load_reviews()          # hanya dipakai sebagai referensi teks/tanggal/aplikasi (join reviewId)
     if full_df.empty:
         raise ValueError("Fact_Reviews di TiDB Cloud kosong.")
     svm_df = mysql_source.load_model_predictions("SVM")
     xlm_df = mysql_source.load_model_predictions("XLM-RoBERTa")
-    new_df = db.load_new_reviews()
     DATA_SOURCE = "TiDB Cloud"
 except Exception as exc:
     st.error(f"Tidak dapat membaca TiDB Cloud: {exc}")
     st.info("Dashboard tidak menggunakan CSV fallback. Periksa kredensial, TLS, tabel, dan data di TiDB Cloud.")
     st.stop()
 
-# =====================================================================
-# 4. SIDEBAR: NAVIGASI + SUMBER SENTIMEN
-# =====================================================================
+if svm_df is None or svm_df.empty or xlm_df is None or xlm_df.empty:
+    st.error("Hasil prediksi data uji SVM dan/atau XLM-RoBERTa belum tersedia di tabel Model_Predictions. "
+             "Jalankan migrate_to_tidb.py dengan file prediksi terlebih dahulu. "
+             "Dashboard tidak akan memakai rating sebagai pengganti prediksi.")
+    st.stop()
 
+
+def _usable(df: pd.DataFrame) -> pd.DataFrame:
+    """Baris prediksi yang punya teks/tanggal/aplikasi (hasil join ke Fact_Reviews) dan label valid."""
+    out = df.dropna(subset=["at", "app_name", "pred"]).copy()
+    out["sentiment"] = out["pred"].map(LABEL_TO_SENT)
+    return out.dropna(subset=["sentiment"])
+
+
+TEST_DATA = {SOURCE_SVM: _usable(svm_df), SOURCE_XLM: _usable(xlm_df)}
+for _name, _raw in ((SOURCE_SVM, svm_df), (SOURCE_XLM, xlm_df)):
+    if TEST_DATA[_name].empty:
+        st.error(f"{_name}: tidak ada baris dengan tanggal/aplikasi/prediksi yang valid.")
+        st.stop()
+DATA_NOTICES = [
+    f"{_name}: {fmt(len(_raw) - len(TEST_DATA[_name]))} baris prediksi dilewati karena reviewId tidak ditemukan "
+    f"di Fact_Reviews atau tanggal/prediksi tidak valid."
+    for _name, _raw in ((SOURCE_SVM, svm_df), (SOURCE_XLM, xlm_df))
+    if len(_raw) != len(TEST_DATA[_name])
+]
+
+# =====================================================================
+# 4. SIDEBAR: NAVIGASI (+ SUMBER SENTIMEN hanya di Beranda & Perbandingan Aplikasi)
 # =====================================================================
 PAGES = ["Beranda", "Perbandingan Aplikasi", "Tren Waktu", "Kata Kunci", "Evaluasi Model"]
 if IS_ADMIN:
     PAGES.append("Admin Panel")
 ICONS = {"Beranda": "🏠", "Perbandingan Aplikasi": "📈", "Tren Waktu": "🗓️",
          "Kata Kunci": "🏷️", "Evaluasi Model": "✅", "Admin Panel": "🛠️"}
+
+# Pilihan sumber disimpan di session_state "sent_source" (bukan di widget) supaya tetap
+# dipakai untuk perhitungan di halaman lain walau pemilihnya hanya tampil di 2 halaman.
+if st.session_state.get("sent_source") not in SOURCE_OPTIONS:
+    st.session_state["sent_source"] = SOURCE_SVM
+
+
+def _on_source_change():
+    st.session_state["sent_source"] = st.session_state["_w_sent_source"]
+
+
 with st.sidebar:
     page = st.radio("Menu", PAGES, format_func=lambda p: f"{ICONS[p]}  {p}",
                     label_visibility="collapsed")
     st.caption("Sumber data: **TiDB Cloud**")
     st.markdown("---")
-
-    sources = ["Label rating (seluruh data)"]
-    if svm_df is not None and "app_name" in svm_df.columns:
-        sources.append("Prediksi SVM (data uji)")
-    if xlm_df is not None and "app_name" in xlm_df.columns:
-        sources.append("Prediksi XLM-RoBERTa (data uji)")
-    source = st.selectbox("Sumber sentimen", sources,
-                          help="Label rating = sentimen dari bintang (1-2 negatif, 3 netral, 4-5 positif). "
-                               "Prediksi = hasil model pada data uji saja.")
-    include_new = False
-    if not new_df.empty and source.startswith("Label"):
-        include_new = st.checkbox(f"Sertakan data tambahan ({fmt(len(new_df))})", value=True)
-    st.markdown("---")
+    if page in PAGES_WITH_SOURCE:
+        st.session_state["_w_sent_source"] = st.session_state["sent_source"]
+        st.selectbox(
+            "Sumber sentimen", SOURCE_OPTIONS, key="_w_sent_source", on_change=_on_source_change,
+            help="Sentimen berasal dari hasil prediksi model terhadap teks ulasan pada data uji "
+                 "(bukan dari rating bintang).",
+        )
+        st.markdown("---")
     st.caption(f"{'Admin' if IS_ADMIN else 'Pengguna'}: **{USER['name']}**  \n{USER['email']}")
     if USER["provider"] == "google":
         st.button("Keluar", on_click=st.logout, width="stretch")
@@ -385,50 +500,74 @@ with st.sidebar:
             st.session_state.pop("_recorded", None)
             st.rerun()
 
-if source.startswith("Prediksi SVM"):
-    base = svm_df.copy()
-    base["sentiment"] = base["pred"].map(LABEL_TO_SENT)
-elif source.startswith("Prediksi XLM"):
-    base = xlm_df.copy()
-    base["sentiment"] = base["pred"].map(LABEL_TO_SENT)
-else:
-    base = full_df.copy()
-    if include_new:
-        base = pd.concat([base, new_df.drop(columns=["added_by", "added_at", "svm_pred"], errors="ignore")],
-                         ignore_index=True)
-base = base.dropna(subset=["at"]).copy()
-
-# Pastikan sumber data memiliki tanggal valid sebelum halaman dashboard dirender.
-if base.empty or "date" not in base.columns or base["date"].isna().all():
-    st.error(
-        "Tidak ada data ulasan dengan tanggal yang valid. "
-        "Periksa kolom 'at' pada dataset dan file prediksi yang digunakan."
-    )
-    st.stop()
+source = st.session_state["sent_source"]
+base = TEST_DATA[source].copy()          # data uji + sentimen hasil prediksi model terpilih
 
 # =====================================================================
-# 5. FILTER TANGGAL (kanan atas)
+# 5. FILTER TANGGAL
+#    Rentang tanggal disimpan di session_state ("date_start"/"date_end") dan dipakai bersama
+#    oleh semua halaman. Batas tanggal dihitung dari gabungan data uji kedua model sehingga
+#    tidak berubah ketika sumber sentimen diganti.
 # =====================================================================
-min_d, max_d = base["date"].min(), base["date"].max()
+_all_dates = pd.concat([TEST_DATA[SOURCE_SVM]["date"], TEST_DATA[SOURCE_XLM]["date"]])
+min_d, max_d = _all_dates.min(), _all_dates.max()
+DATE_FORMAT = "DD/MM/YYYY"
+
+
+def _clamp(d, lo, hi):
+    return max(lo, min(hi, d))
+
+
+def _on_date_start():
+    st.session_state["date_start"] = st.session_state["_w_date_start"]
+
+
+def _on_date_end():
+    st.session_state["date_end"] = st.session_state["_w_date_end"]
+
+
+def _reset_dates():
+    st.session_state["date_start"], st.session_state["date_end"] = min_d, max_d
+
+
+def date_filter():
+    """Dua date picker (Dari / Sampai) + tombol atur ulang. Mengembalikan (tanggal_awal, tanggal_akhir)."""
+    ss = st.session_state
+    start = _clamp(ss.get("date_start", min_d), min_d, max_d)
+    end = _clamp(ss.get("date_end", max_d), min_d, max_d)
+    if start > end:                                  # tanggal awal tidak boleh melewati tanggal akhir
+        start, end = min(start, end), max(start, end)
+    ss["date_start"], ss["date_end"] = start, end
+    # Widget dibuat ulang tiap halaman, jadi nilainya diisi dari state bersama sebelum dirender.
+    ss["_w_date_start"], ss["_w_date_end"] = start, end
+
+    c1, c2, c3, _ = st.columns([1, 1, 0.8, 2.2], vertical_alignment="bottom")
+    c1.date_input("Dari tanggal", key="_w_date_start", min_value=min_d, max_value=end,
+                  format=DATE_FORMAT, on_change=_on_date_start)
+    c2.date_input("Sampai tanggal", key="_w_date_end", min_value=start, max_value=max_d,
+                  format=DATE_FORMAT, on_change=_on_date_end)
+    c3.button("Atur ulang", on_click=_reset_dates, width="stretch",
+              help="Kembalikan ke seluruh rentang tanggal data uji.")
+    return ss["date_start"], ss["date_end"]
 
 
 def page_header(title: str, subtitle: str, use_dates: bool = True):
-    left, right = st.columns([3, 1.25])
-    with left:
-        st.markdown(f'<p class="page-title">{title}</p><p class="page-sub">{subtitle}</p>',
-                    unsafe_allow_html=True)
+    st.markdown(f'<p class="page-title">{title}</p><p class="page-sub">{subtitle}</p>',
+                unsafe_allow_html=True)
     if not use_dates:
         return min_d, max_d
-    with right:
-        val = st.date_input("Rentang tanggal", (min_d, max_d), min_value=min_d,
-                            max_value=max_d, format="DD/MM/YYYY", key=f"dr_{title}")
-    if isinstance(val, (tuple, list)) and len(val) == 2:
-        return val[0], val[1]
-    return min_d, max_d
+    return date_filter()
 
 
 def filter_dates(df: pd.DataFrame, d0, d1) -> pd.DataFrame:
     return df[(df["date"] >= d0) & (df["date"] <= d1)]
+
+
+def source_caption(n: int):
+    """Keterangan sumber sentimen (hanya dipanggil di Beranda dan Perbandingan Aplikasi)."""
+    st.caption(f"Sumber sentimen: **{source}** · {fmt(n)} ulasan data uji pada rentang tanggal terpilih.")
+    for msg in DATA_NOTICES:
+        st.caption(f"⚠️ {msg}")
 
 
 def kpi(col, label, value, sub, color=None):
@@ -446,6 +585,36 @@ def counts_by_app(df: pd.DataFrame) -> pd.DataFrame:
     return ct.sort_index()
 
 
+def app_table(ct: pd.DataFrame, with_share: bool = False) -> pd.DataFrame:
+    rows = []
+    for code, r in ct.iterrows():
+        row = {
+            "Aplikasi": app_label(code),
+            "Total Ulasan": fmt(r["total"]),
+            "Positif": f'{fmt(r["positif"])} ({pct(r["positif"] / r["total"] * 100)})',
+            "Negatif": f'{fmt(r["negatif"])} ({pct(r["negatif"] / r["total"] * 100)})',
+            "Netral": f'{fmt(r["netral"])} ({pct(r["netral"] / r["total"] * 100)})',
+        }
+        if with_share:
+            row["Persentase Positif"] = pct(r["positif"] / r["total"] * 100)
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def review_examples(df: pd.DataFrame, per_sentiment: int = 2, max_chars: int = 180) -> pd.DataFrame:
+    """Beberapa contoh ulasan sebagai ACUAN pemahaman hasil prediksi (bukan daftar ulasan utama)."""
+    rows = []
+    for s in SENTIMENTS:
+        sub = df[(df["sentiment"] == s) & (df["content"].astype(str).str.strip() != "")]
+        if sub.empty:
+            continue
+        for _, r in sub.sample(min(per_sentiment, len(sub)), random_state=42).iterrows():
+            text = " ".join(str(r["content"]).split())
+            rows.append({"Prediksi": SENT_TITLE[s], "Aplikasi": app_label(r["app_name"]),
+                         "Cuplikan ulasan": text if len(text) <= max_chars else text[:max_chars].rstrip() + "…"})
+    return pd.DataFrame(rows)
+
+
 # =====================================================================
 # 6. HALAMAN
 # =====================================================================
@@ -458,6 +627,7 @@ def page_ikhtisar():
         return
     total = len(df)
     c = df["sentiment"].value_counts().reindex(SENTIMENTS, fill_value=0)
+    source_caption(total)
 
     cols = st.columns(4)
     kpi(cols[0], "Total Ulasan", fmt(total), "seluruh aplikasi")
@@ -472,35 +642,29 @@ def page_ikhtisar():
             fig = go.Figure(go.Pie(
                 labels=[SENT_TITLE[s] for s in SENTIMENTS], values=[c[s] for s in SENTIMENTS],
                 hole=0.62, marker=dict(colors=[COLORS[s] for s in SENTIMENTS]),
-                textinfo="percent", sort=False,
+                textinfo="percent", textposition="inside", sort=False,
             ))
-            fig.update_layout(height=340, margin=dict(l=0, r=0, t=10, b=0),
-                              legend=dict(orientation="h", y=-0.05),
+            style_fig(fig, 360, legend_offset=18, left=16, right=16)
+            fig.update_layout(uniformtext=dict(minsize=11, mode="hide"),
                               annotations=[dict(text=f"<b>{fmt(total)}</b><br>Total Ulasan",
-                                                x=0.5, y=0.5, showarrow=False, font_size=15)])
-            st.plotly_chart(fig, width="stretch")
+                                                x=0.5, y=0.5, showarrow=False, font_size=14)])
+            show_chart(fig, key="home_pie")
     with right:
         with st.container(border=True):
             st.markdown("**Ringkasan per Aplikasi**")
-            ct = counts_by_app(df)
-            rows = []
-            for code, r in ct.iterrows():
-                rows.append({
-                    "Aplikasi": app_label(code),
-                    "Total Ulasan": fmt(r["total"]),
-                    "Positif": f'{fmt(r["positif"])} ({pct(r["positif"] / r["total"] * 100)})',
-                    "Negatif": f'{fmt(r["negatif"])} ({pct(r["negatif"] / r["total"] * 100)})',
-                    "Netral": f'{fmt(r["netral"])} ({pct(r["netral"] / r["total"] * 100)})',
-                })
-            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+            st.dataframe(app_table(counts_by_app(df)), hide_index=True, width="stretch")
 
-    if source.startswith("Label") and include_new:
-        st.caption(f"Termasuk {fmt(len(new_df))} ulasan tambahan dari admin (tidak ikut dalam evaluasi model).")
-    if source.startswith("Label"):
-        st.caption("Dataset ini diseimbangkan lewat stratified sampling (jumlah rating sama), "
-                   "sehingga komposisi sentimen mengikuti desain sampel, bukan komposisi populasi asli.")
-    else:
-        st.caption(f"Menampilkan hasil klasifikasi pada data uji ({fmt(len(base))} ulasan).")
+    # Ulasan hanya sebagai contoh pendukung: dilipat secara default dan dibatasi 2 per sentimen.
+    with st.expander("Contoh ulasan sebagai acuan (opsional)", expanded=False):
+        ex = review_examples(df)
+        if ex.empty:
+            st.caption("Tidak ada teks ulasan pada rentang ini.")
+        else:
+            st.caption("Cuplikan acak berlabel hasil prediksi model, sekadar membantu memahami arti tiap kategori sentimen.")
+            st.dataframe(ex, hide_index=True, width="stretch")
+
+    st.caption("Metrik performa model dihitung pada data uji; komposisi sentimen di atas adalah hasil klasifikasi model, "
+               "bukan label dari rating.")
 
 
 def page_perbandingan():
@@ -510,6 +674,7 @@ def page_perbandingan():
     if df.empty:
         st.warning("Tidak ada data pada rentang tanggal ini.")
         return
+    source_caption(len(df))
     ct = counts_by_app(df)
     with st.container(border=True):
         st.markdown("**Distribusi Sentimen per Aplikasi**")
@@ -520,43 +685,66 @@ def page_perbandingan():
             fig.add_bar(y=names, x=share, name=SENT_TITLE[s], orientation="h",
                         marker_color=COLORS[s], text=[pct(v) for v in share],
                         textposition="inside", insidetextanchor="middle",
-                        textfont=dict(color="white"))
-        fig.update_layout(barmode="stack", height=280, margin=dict(l=0, r=0, t=10, b=0),
-                          xaxis=dict(range=[0, 100], ticksuffix="%"),
-                          yaxis=dict(autorange="reversed"),
-                          legend=dict(orientation="h", y=1.15, x=1, xanchor="right"))
-        st.plotly_chart(fig, width="stretch")
+                        textfont=dict(color="white", size=13),
+                        hovertemplate="%{y} · " + SENT_TITLE[s] + ": %{x:.1f}%<extra></extra>")
+        style_fig(fig, 150 + 62 * len(names), x_title="Proporsi ulasan (%)", left=96)
+        fig.update_layout(barmode="stack", uniformtext=dict(minsize=11, mode="hide"), bargap=0.35)
+        fig.update_xaxes(range=[0, 100], ticksuffix="%")
+        fig.update_yaxes(autorange="reversed", showgrid=False)
+        show_chart(fig, key="cmp_bar")
 
     with st.container(border=True):
         st.markdown("**Detail per Aplikasi**")
-        rows = []
-        for code, r in ct.iterrows():
-            rows.append({
-                "Aplikasi": app_label(code),
-                "Total Ulasan": fmt(r["total"]),
-                "Positif": f'{fmt(r["positif"])} ({pct(r["positif"] / r["total"] * 100)})',
-                "Negatif": f'{fmt(r["negatif"])} ({pct(r["negatif"] / r["total"] * 100)})',
-                "Netral": f'{fmt(r["netral"])} ({pct(r["netral"] / r["total"] * 100)})',
-                "Persentase Positif": pct(r["positif"] / r["total"] * 100),
-            })
-        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        st.dataframe(app_table(ct, with_share=True), hide_index=True, width="stretch")
 
 
-def trend_figure(df: pd.DataFrame, mode: str, title: str) -> go.Figure:
+def trend_matrix(df: pd.DataFrame, mode: str):
+    """Agregasi bulanan per sentimen (jumlah atau proporsi) - perhitungan tidak diubah."""
     g = df.groupby(["month", "sentiment"]).size().unstack(fill_value=0).reindex(columns=SENTIMENTS, fill_value=0)
     if mode.startswith("Proporsi"):
         g = g.div(g.sum(axis=1), axis=0) * 100
-        yfmt, ytitle = ".1f", "Proporsi (%)"
-    else:
-        yfmt, ytitle = ",d", "Jumlah ulasan"
+        return g, ".1f", "Proporsi (%)"
+    return g, ",d", "Jumlah ulasan"
+
+
+def trend_figure(df: pd.DataFrame, mode: str, title: str) -> go.Figure:
+    """Satu grafik terpadu: tiga garis sentimen (Negatif, Netral, Positif) terhadap waktu."""
+    g, yfmt, ytitle = trend_matrix(df, mode)
     fig = go.Figure()
-    for s in SENTIMENTS:
+    for s in ("negatif", "netral", "positif"):
         fig.add_scatter(x=g.index, y=g[s], mode="lines+markers", name=SENT_TITLE[s],
                         line=dict(color=COLORS[s], width=2.5), marker=dict(size=7),
                         hovertemplate=f"{SENT_TITLE[s]}: %{{y:{yfmt}}}<extra></extra>")
-    fig.update_layout(height=340, margin=dict(l=0, r=0, t=30, b=0), title=dict(text=title, font_size=14),
-                      yaxis=dict(title=ytitle, rangemode="tozero"), hovermode="x unified",
-                      legend=dict(orientation="h", y=1.12, x=1, xanchor="right"))
+    style_fig(fig, 420, title=title, x_title="Bulan", y_title=ytitle)
+    fig.update_layout(hovermode="x unified")
+    fig.update_xaxes(tickformat="%b %Y", hoverformat="%B %Y")
+    fig.update_yaxes(rangemode="tozero")
+    return fig
+
+
+def trend_by_app_figure(df: pd.DataFrame, mode: str) -> go.Figure:
+    """Tren per aplikasi dalam SATU grafik: satu panel per aplikasi, tiga garis sentimen tiap panel."""
+    from plotly.subplots import make_subplots
+
+    codes = sorted(df["app_name"].unique())
+    fig = make_subplots(rows=len(codes), cols=1, shared_xaxes=True, vertical_spacing=0.12,
+                        subplot_titles=[f"<b>{app_label(c)}</b>" for c in codes])
+    ytitle = ""
+    for i, code in enumerate(codes, start=1):
+        g, yfmt, ytitle = trend_matrix(df[df["app_name"] == code], mode)
+        for s in ("negatif", "netral", "positif"):
+            fig.add_scatter(x=g.index, y=g[s], mode="lines+markers", name=SENT_TITLE[s],
+                            legendgroup=s, showlegend=(i == 1),
+                            line=dict(color=COLORS[s], width=2.3), marker=dict(size=6),
+                            hovertemplate=f"{app_label(code)} · {SENT_TITLE[s]}: %{{y:{yfmt}}}<br>%{{x|%B %Y}}<extra></extra>",
+                            row=i, col=1)
+    style_fig(fig, 130 + 250 * len(codes), left=72, legend_offset=56)
+    fig.update_layout(hovermode="closest")
+    fig.update_xaxes(tickformat="%b %Y", showticklabels=True)
+    fig.update_xaxes(title_text="Bulan", row=len(codes), col=1)
+    fig.update_yaxes(rangemode="tozero")
+    fig.update_yaxes(title_text=ytitle, row=(len(codes) + 1) // 2, col=1)
+    fig.update_annotations(font_size=14, xanchor="left", x=0.0)   # judul panel rata kiri, tidak menimpa grafik
     return fig
 
 
@@ -570,20 +758,12 @@ def page_tren():
     if df["month"].nunique() < 2:
         st.info("Rentang tanggal kurang dari dua bulan, grafik tren belum informatif.")
 
-    app_filter = st.selectbox("Aplikasi", ["Semua Aplikasi"] + [app_label(a) for a in sorted(df["app_name"].unique())])
     with st.container(border=True):
-        sub = df if app_filter == "Semua Aplikasi" else df[df["app_name"].map(app_label) == app_filter]
-        st.plotly_chart(trend_figure(sub, mode, "Tren Sentimen Berdasarkan Waktu"), width="stretch")
+        show_chart(trend_figure(df, mode, "Tren Sentimen Berdasarkan Waktu"), key="trend_all")
 
     with st.container(border=True):
         st.markdown("**Tren per Aplikasi**")
-        codes = sorted(df["app_name"].unique())
-        tabs = st.tabs([app_label(c) for c in codes])
-        for tab, code in zip(tabs, codes):
-            with tab:
-                st.plotly_chart(trend_figure(df[df["app_name"] == code], mode,
-                                             f"Tren Sentimen - {app_label(code)}"),
-                                width="stretch", key=f"trend_{code}")
+        show_chart(trend_by_app_figure(df, mode), key="trend_per_app")
 
     peak = (df[df["sentiment"] == "negatif"].groupby("month").size())
     if len(peak):
@@ -616,7 +796,7 @@ def cloud_image(freq: Counter, color: str):
 def page_kata_kunci():
     d0, d1 = page_header(
         "Kata Kunci",
-        "Peringkat 10 kata yang paling sering muncul pada ulasan berdasarkan kategori sentimen."
+        "Peringkat 10 kata yang paling sering muncul pada ulasan berdasarkan kategori sentimen hasil prediksi."
     )
     df = filter_dates(base, d0, d1)
     if "clean_text" not in df.columns or df.empty:
@@ -662,15 +842,11 @@ def page_kata_kunci():
                 hovertemplate="%{y}<br>Jumlah kemunculan: %{x:,}<extra></extra>",
             )
         )
-        fig.update_layout(
-            height=420,
-            margin=dict(l=12, r=55, t=12, b=18),
-            xaxis=dict(title="Jumlah kemunculan", rangemode="tozero"),
-            yaxis=dict(title="", autorange="reversed", automargin=True),
-            showlegend=False,
-        )
+        style_fig(fig, 430, legend=False, x_title="Jumlah kemunculan", left=110, right=72)
+        fig.update_xaxes(rangemode="tozero")
+        fig.update_yaxes(autorange="reversed", showgrid=False)
         with st.container(border=True):
-            st.plotly_chart(fig, width="stretch", key=f"keyword_chart_{s}")
+            show_chart(fig, key=f"keyword_chart_{s}")
 
 
 # ---------- evaluasi model ----------
@@ -709,9 +885,11 @@ def cm_figure(cm, title):
     names = ["Negatif", "Netral", "Positif"]
     cm = np.array(cm)
     fig = go.Figure(go.Heatmap(z=cm, x=names, y=names, colorscale="Blues", showscale=False,
-                               text=cm, texttemplate="%{text}", hovertemplate="Aktual %{y} → Prediksi %{x}: %{z}<extra></extra>"))
-    fig.update_layout(height=320, margin=dict(l=0, r=0, t=40, b=0), title=dict(text=title, font_size=14),
-                      xaxis_title="Prediksi", yaxis_title="Aktual", yaxis=dict(autorange="reversed"))
+                               text=cm, texttemplate="%{text}",
+                               hovertemplate="Aktual %{y} → Prediksi %{x}: %{z}<extra></extra>"))
+    style_fig(fig, 380, title=title, legend=False, x_title="Prediksi", y_title="Aktual", left=84)
+    fig.update_xaxes(showgrid=False)
+    fig.update_yaxes(autorange="reversed", showgrid=False)
     return fig
 
 
@@ -725,6 +903,9 @@ def page_evaluasi():
             return
         res[name] = metrics_from_preds(d)
     st.caption(f"Evaluasi dihitung dari prediksi yang tersimpan di TiDB Cloud: SVM {fmt(len(svm_df))} data uji dan XLM-RoBERTa {fmt(len(xlm_df))} data uji.")
+    if set(svm_df["reviewId"]) != set(xlm_df["reviewId"]):
+        st.warning("Himpunan reviewId data uji SVM dan XLM-RoBERTa tidak identik; perbandingan antar model "
+                   "hanya valid untuk ulasan yang sama.")
 
     rows = []
     for name, r in res.items():
@@ -749,14 +930,18 @@ def page_evaluasi():
             cats = ["Accuracy", "Precision (macro)", "Recall (macro)", "F1-Score (macro)"]
             fig = go.Figure()
             palette = {"SVM": "#E08A1E", "XLM-RoBERTa": "#4F7CDB"}
+            vals = summ[cats].to_numpy().ravel()
+            lo = max(0.0, float(np.floor(vals.min() * 10) / 10) - 0.1)     # rentang radial mengikuti nilai metrik
+            hi = min(1.0, float(np.ceil(vals.max() * 10) / 10) + 0.05)
             for _, r in summ.iterrows():
                 v = [r[c] for c in cats]
                 fig.add_scatterpolar(r=v + v[:1], theta=cats + cats[:1], fill="toself", name=r["Model"],
                                      line_color=palette[r["Model"]], opacity=0.75)
-            fig.update_layout(height=340, margin=dict(l=40, r=40, t=20, b=20),
-                              polar=dict(radialaxis=dict(range=[0.3, 0.8])),
-                              legend=dict(orientation="h", y=-0.1))
-            st.plotly_chart(fig, width="stretch")
+            style_fig(fig, 430, left=84, right=84, legend_offset=66, bottom=108)
+            fig.update_layout(polar=dict(radialaxis=dict(range=[lo, hi], tickfont_size=11),
+                                         angularaxis=dict(tickfont_size=12, tickvals=cats,
+                                                          ticktext=[c.replace(" (macro)", "<br>(macro)") for c in cats])))
+            show_chart(fig, key="eval_radar")
 
     with st.container(border=True):
         st.markdown("**Kinerja per Kelas**")
@@ -773,28 +958,24 @@ def page_evaluasi():
     for col, name in zip((c1, c2), res):
         with col, st.container(border=True):
             if res[name]["cm"] is not None:
-                st.plotly_chart(cm_figure(res[name]["cm"], f"Confusion Matrix - {name}"),
-                                width="stretch", key=f"cm_{name}")
+                show_chart(cm_figure(res[name]["cm"], f"Confusion Matrix - {name}"), key=f"cm_{name}")
             else:
                 st.caption(f"Confusion matrix {name} belum tersedia di TiDB Cloud.")
 
     with st.container(border=True):
         st.markdown("**Uji Signifikansi (McNemar)**")
-        if svm_df is not None and xlm_df is not None:
-            r = mcnemar(svm_df, xlm_df)
-            if r is None:
-                st.warning("Baris data uji kedua model tidak bisa disejajarkan (tidak ada reviewId dan jumlah baris berbeda).")
-            else:
-                a, b_, c_ = st.columns(3)
-                a.metric("SVM benar, XLM-R salah", fmt(r["b"]))
-                b_.metric("SVM salah, XLM-R benar", fmt(r["c"]))
-                c_.metric("p-value", f'{r["p"]:.4g}')
-                if r["p"] < 0.05:
-                    st.success(f"Perbedaan akurasi signifikan secara statistik pada α = 0,05 ({r['metode']}, n = {fmt(r['n'])}).")
-                else:
-                    st.info(f"Perbedaan akurasi belum signifikan secara statistik pada α = 0,05 ({r['metode']}, n = {fmt(r['n'])}).")
+        r = mcnemar(svm_df, xlm_df)
+        if r is None:
+            st.warning("Baris data uji kedua model tidak bisa disejajarkan (tidak ada reviewId dan jumlah baris berbeda).")
         else:
-            st.caption("Butuh kedua file prediksi untuk menjalankan uji McNemar.")
+            a, b_, c_ = st.columns(3)
+            a.metric("SVM benar, XLM-R salah", fmt(r["b"]))
+            b_.metric("SVM salah, XLM-R benar", fmt(r["c"]))
+            c_.metric("p-value", f'{r["p"]:.4g}')
+            if r["p"] < 0.05:
+                st.success(f"Perbedaan akurasi signifikan secara statistik pada α = 0,05 ({r['metode']}, n = {fmt(r['n'])}).")
+            else:
+                st.info(f"Perbedaan akurasi belum signifikan secara statistik pada α = 0,05 ({r['metode']}, n = {fmt(r['n'])}).")
 
 
 # =====================================================================
@@ -802,4 +983,4 @@ def page_evaluasi():
 # =====================================================================
 {"Beranda": page_ikhtisar, "Perbandingan Aplikasi": page_perbandingan, "Tren Waktu": page_tren,
  "Kata Kunci": page_kata_kunci, "Evaluasi Model": page_evaluasi,
- "Admin Panel": lambda: admin_panel.render(set(full_df["reviewId"].astype(str)), APP_LABELS, USER)}[page]() 
+ "Admin Panel": lambda: admin_panel.render(set(full_df["reviewId"].astype(str)), APP_LABELS, USER)}[page]()

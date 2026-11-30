@@ -1,0 +1,13 @@
+
+__pycache__/
+*.pyc
+.venv/
+
+# Jangan upload password dan kredensial
+.streamlit/secrets.toml
+
+.env
+.env.*
+
+# Database lokal
+*.db
