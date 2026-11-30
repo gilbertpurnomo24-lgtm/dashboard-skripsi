@@ -46,6 +46,15 @@ def predict_svm(texts: list[str]):
         return None
 
 
+def _to_code(value: str, app_labels: dict[str, str]) -> str:
+    """Nama aplikasi asli (Kredivo/AdaKami/Indodana) atau kode internal -> kode internal (X/Y/Z)."""
+    v = str(value).strip()
+    by_name = {name.lower(): code for code, name in app_labels.items()}
+    if v in app_labels:
+        return v
+    return by_name.get(v.lower(), v)
+
+
 def _prepare(df: pd.DataFrame) -> tuple[pd.DataFrame | None, str | None]:
     missing = [c for c in REQUIRED if c not in df.columns]
     if missing:
@@ -80,7 +89,7 @@ def render(existing_ids: set[str], app_labels: dict[str, str], user: dict) -> No
     # ---------------- tambah data ----------------
     with tab_add:
         st.markdown("**Unggah CSV ulasan baru**")
-        st.caption("Kolom wajib: `app_name` (X/Y/Z), `at` (tanggal), `content` (teks ulasan), `score` (1-5). "
+        st.caption("Kolom wajib: `app_name` (Kredivo / AdaKami / Indodana), `at` (tanggal), `content` (teks ulasan), `score` (1-5). "
                    "Kolom `reviewId` opsional (dibuat otomatis kalau kosong).")
         up = st.file_uploader("File CSV", type="csv", key="csv_up")
         if up is not None:
@@ -96,35 +105,20 @@ def render(existing_ids: set[str], app_labels: dict[str, str], user: dict) -> No
                 else:
                     if note:
                         st.warning(note)
+                    prepared["app_name"] = prepared["app_name"].map(lambda v: _to_code(v, app_labels))
                     unknown = sorted(set(prepared["app_name"]) - set(app_labels))
                     if unknown:
-                        st.warning(f"Kode aplikasi tidak dikenal: {', '.join(unknown)}. "
-                                   f"Dashboard mengenal: {', '.join(app_labels)}.")
+                        st.warning(f"Aplikasi tidak dikenal: {', '.join(unknown)}. "
+                                   f"Dashboard mengenal: {', '.join(app_labels.values())}.")
                     st.write(f"Pratinjau ({len(prepared)} baris valid):")
-                    st.dataframe(prepared[["app_name", "at", "score", "content", "clean_text"]].head(10),
-                                 hide_index=True, width="stretch")
+                    preview = prepared[["app_name", "at", "score", "content", "clean_text"]].head(10).copy()
+                    preview["app_name"] = preview["app_name"].map(lambda c: app_labels.get(str(c), str(c)))
+                    st.dataframe(preview, hide_index=True, width="stretch")
                     if st.button("Simpan ke database", type="primary", key="save_csv"):
                         saved, skipped = db.add_reviews(prepared, user["email"], existing_ids)
                         st.session_state["flash"] = f"{saved} ulasan disimpan, {skipped} dilewati (reviewId sudah ada)."
                         st.rerun()
 
-        st.markdown("---")
-        st.markdown("**Atau tambah satu ulasan**")
-        with st.form("manual", clear_on_submit=True):
-            c1, c2, c3 = st.columns(3)
-            app = c1.selectbox("Aplikasi", list(app_labels), format_func=lambda k: app_labels[k])
-            tgl = c2.date_input("Tanggal ulasan")
-            score = c3.slider("Rating (bintang)", 1, 5, 3)
-            teks = st.text_area("Teks ulasan")
-            if st.form_submit_button("Simpan ulasan"):
-                row = pd.DataFrame([{"app_name": app, "at": pd.Timestamp(tgl), "content": teks, "score": score}])
-                prepared, note = _prepare(row)
-                if prepared is None or prepared.empty:
-                    st.error("Teks ulasan kosong atau tidak valid.")
-                else:
-                    saved, _ = db.add_reviews(prepared, user["email"], existing_ids)
-                    st.session_state["flash"] = f"{saved} ulasan disimpan."
-                    st.rerun()
 
         if load_svm_model() is None:
             st.caption("Model SVM tersimpan (.joblib) tidak ditemukan, jadi hanya label dari rating yang dipakai. "
@@ -138,7 +132,8 @@ def render(existing_ids: set[str], app_labels: dict[str, str], user: dict) -> No
             st.info("Belum ada data tambahan.")
         else:
             st.metric("Jumlah ulasan tambahan", f"{len(new):,}".replace(",", "."))
-            show = new[["reviewId", "app_name", "at", "score", "sentiment", "content", "added_by"]]
+            show = new[["reviewId", "app_name", "at", "score", "sentiment", "content", "added_by"]].copy()
+            show["app_name"] = show["app_name"].map(lambda c: app_labels.get(str(c), str(c)))
             sel = st.dataframe(show, hide_index=True, width="stretch",
                                on_select="rerun", selection_mode="multi-row", key="tbl_new")
             rows = sel.selection.rows if sel and sel.selection else []
