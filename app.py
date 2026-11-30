@@ -771,13 +771,24 @@ def page_tren():
 
 
 @st.cache_data(show_spinner="Menghitung kata kunci...")
-def word_freq(texts: tuple[str, ...], extra_stop: tuple[str, ...], min_len: int) -> Counter:
+def word_freq(texts: tuple[str, ...], extra_stop: tuple[str, ...], min_len: int, bigram: bool = False) -> Counter:
     stop = STOPWORDS | set(extra_stop)
     cnt: Counter = Counter()
     for t in texts:
-        for w in re.findall(r"[a-z]+", t.lower()):
-            if len(w) >= min_len and w not in stop:
-                cnt[w] += 1
+        toks = re.findall(r"[a-z]+", t.lower())
+        if not bigram:
+            for w in toks:
+                if len(w) >= min_len and w not in stop:
+                    cnt[w] += 1
+        else:
+            # frasa = dua kata yang bersebelahan di teks asli (mis. "terima kasih"); dibuang hanya jika
+            # salah satu kata terlalu pendek atau KEDUANYA stopword.
+            for a, b in zip(toks, toks[1:]):
+                if len(a) < min_len or len(b) < min_len or (a in stop and b in stop) or a == b:
+                    continue
+                if a in extra_stop or b in extra_stop:
+                    continue
+                cnt[f"{a} {b}"] += 1
     return cnt
 
 
@@ -793,6 +804,34 @@ def cloud_image(freq: Counter, color: str):
     return fig
 
 
+def keyword_examples(sub: pd.DataFrame, words: list[str], max_chars: int = 180) -> pd.DataFrame:
+    """Satu contoh ulasan asli untuk tiap kata kunci (sekadar acuan konteks, bukan daftar ulasan)."""
+    rows = []
+    for rank, w in enumerate(words, start=1):
+        hit = sub[sub["clean_text"].str.contains(rf"\b{re.escape(w)}\b", regex=True, na=False)
+                  & (sub["content"].astype(str).str.strip() != "")]
+        if hit.empty:
+            continue
+        r = hit.sample(1, random_state=42).iloc[0]
+        text = " ".join(str(r["content"]).split())
+        rows.append({"Kata kunci": f"{rank}. {w}", "Aplikasi": app_label(r["app_name"]),
+                     "Contoh ulasan": text if len(text) <= max_chars else text[:max_chars].rstrip() + "…"})
+    return pd.DataFrame(rows)
+
+
+def highlight_keyword(text: str, kw: str, max_chars: int = 260) -> str:
+    """Potong ulasan di sekitar kata kunci dan tebalkan kata tersebut (untuk markdown)."""
+    text = " ".join(str(text).split())
+    m = re.search(rf"\b{re.escape(kw)}\b", text, flags=re.I)
+    if not m:
+        return text[:max_chars]
+    start = max(0, m.start() - max_chars // 2)
+    end = min(len(text), m.end() + max_chars // 2)
+    snippet = text[start:end]
+    snippet = re.sub(rf"\b{re.escape(kw)}\b", lambda x: f"**{x.group(0)}**", snippet, flags=re.I)
+    return ("…" if start > 0 else "") + snippet + ("…" if end < len(text) else "")
+
+
 def page_kata_kunci():
     d0, d1 = page_header(
         "Kata Kunci",
@@ -802,6 +841,13 @@ def page_kata_kunci():
     if "clean_text" not in df.columns or df.empty:
         st.warning("Data teks tidak tersedia pada sumber/rentang ini.")
         return
+
+    unit = st.radio("Satuan kata kunci", ["Kata tunggal", "Frasa dua kata"], horizontal=True,
+                    help="Frasa dua kata memisahkan konteks, mis. 'terima kasih' vs 'kasih bintang'.")
+    bigram = unit == "Frasa dua kata"
+    st.caption("Peringkat dihitung dari **frekuensi kemunculan** pada ulasan yang diprediksi model masuk kategori tersebut. "
+               "Ini bukan penilaian makna kata: kata yang sama bisa muncul di beberapa kategori dan artinya bergantung "
+               "pada konteks kalimat (lihat contoh ulasan di bawah tiap grafik).")
 
     c1, c2, c3 = st.columns([1.2, 1.4, 1])
     app_opts = ["Semua Aplikasi"] + [app_label(a) for a in sorted(df["app_name"].unique())]
@@ -815,7 +861,7 @@ def page_kata_kunci():
 
     for s in SENTIMENTS:
         texts = tuple(df.loc[df["sentiment"] == s, "clean_text"])
-        freq = word_freq(texts, extra_stop, min_len)
+        freq = word_freq(texts, extra_stop, min_len, bigram)
         st.markdown(
             f'<div class="kwbox" style="background:{SOFT[s]}">'
             f'<div class="t" style="color:{COLORS[s]}">Top 10 Kata Kunci Sentimen '
@@ -842,11 +888,25 @@ def page_kata_kunci():
                 hovertemplate="%{y}<br>Jumlah kemunculan: %{x:,}<extra></extra>",
             )
         )
-        style_fig(fig, 430, legend=False, x_title="Jumlah kemunculan", left=110, right=72)
+        style_fig(fig, 430, legend=False, x_title="Jumlah kemunculan", left=150 if bigram else 110, right=72)
         fig.update_xaxes(rangemode="tozero")
         fig.update_yaxes(autorange="reversed", showgrid=False)
         with st.container(border=True):
             show_chart(fig, key=f"keyword_chart_{s}")
+            with st.expander(f"Contoh ulasan untuk kata kunci sentimen {SENT_TITLE[s]}", expanded=False):
+                ex = keyword_examples(df[df["sentiment"] == s], [w for w, _ in top_words])
+                if ex.empty:
+                    st.caption("Tidak ada contoh ulasan untuk kata kunci ini.")
+                else:
+                    st.caption("Satu cuplikan ulasan asli per kata kunci, hanya sebagai acuan konteks.")
+                    st.dataframe(ex, hide_index=True, width="stretch")
+                    sel = st.selectbox("Lihat beberapa konteks untuk kata/frasa tertentu", [w for w, _ in top_words],
+                                       key=f"kw_ctx_{s}_{int(bigram)}")
+                    sub = df[df["sentiment"] == s]
+                    hit = sub[sub["clean_text"].str.contains(rf"\b{re.escape(sel)}\b", regex=True, na=False)]
+                    for _, r in hit.sample(min(3, len(hit)), random_state=42).iterrows():
+                        st.markdown(f"- {highlight_keyword(r['content'], sel)}  \n  <small>{app_label(r['app_name'])}</small>",
+                                    unsafe_allow_html=True)
 
 
 # ---------- evaluasi model ----------
