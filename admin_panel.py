@@ -103,7 +103,7 @@ def render(existing_ids: set[str], app_labels: dict[str, str], user: dict) -> No
             st.markdown(
                 f"""
 **Untuk apa**
-- Menyimpan ulasan baru periode **{PERIOD_LABEL}** (Kredivo, AdaKami, Indodana) di basis data sebagai data tambahan.
+- Menyimpan ulasan baru (Kredivo, AdaKami, Indodana) di basis data sebagai data tambahan.
 - Data tambahan **tidak ditampilkan di dashboard** dan **tidak ikut perhitungan evaluasi model**, karena bukan data uji.
   Dengan begitu hasil evaluasi yang sudah ditetapkan tetap sama.
 
