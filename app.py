@@ -215,6 +215,12 @@ st.markdown(
     [data-testid="stSidebar"] button * {
         color: #000000 !important;
     }
+    /* button "buka tutup panah sidebar" */
+    [data-testid="stSidebar"] button[kind^="header"],
+    [data-testid="stSidebar"] button[kind^="header"] * {
+        color: #FFFFFF !important;
+        fill: #FFFFFF !important;
+    }
 
     /* Garis pembatas */
     [data-testid="stSidebar"] hr {
