@@ -173,7 +173,7 @@ def render(existing_ids: set[str], app_labels: dict[str, str], user: dict) -> No
         if new.empty:
             st.info("Belum ada data tambahan. Data yang diunggah di tab **Tambah Data** akan muncul di sini.")
         else:
-            st.caption(f"Data tambahan periode {PERIOD_LABEL}, terpisah dari dashboard. Pilih baris pada tabel lalu tekan "
+            st.caption(f"Data tambahan periode terpisah dari dashboard. Pilih baris pada tabel lalu tekan "
                        "tombol hapus bila ada data yang salah unggah.")
             per_app = new["app_name"].map(lambda c: app_labels.get(str(c), str(c))).value_counts()
             cols = st.columns(1 + len(per_app))
