@@ -131,6 +131,20 @@ def score_to_label(score: int) -> int:
     return 0 if int(score) <= 2 else (1 if int(score) == 3 else 2)
 
 
+_MAX_TEXT_BYTES = 60000  # kolom TEXT MySQL/TiDB maksimal 65.535 byte
+
+
+def _safe_text(value, limit: int = _MAX_TEXT_BYTES):
+    """Bersihkan teks sebelum disimpan: buang karakter NUL dan karakter yang tidak bisa di-encode UTF-8
+    (mis. surrogate rusak dari hasil scraping), dan potong kalau melebihi batas kolom TEXT."""
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    raw = str(value).replace("\x00", "").encode("utf-8", "ignore")
+    if len(raw) > limit:
+        raw = raw[:limit]
+    return raw.decode("utf-8", "ignore")
+
+
 def add_reviews(df: pd.DataFrame, added_by: str, existing_ids: set[str]) -> tuple[int, int]:
     now = datetime.now().replace(microsecond=0)
     saved = skipped = 0
@@ -138,6 +152,7 @@ def add_reviews(df: pd.DataFrame, added_by: str, existing_ids: set[str]) -> tupl
         cur = con.cursor()
         cur.execute("SELECT review_id FROM dashboard_reviews_new")
         have = {str(r[0]) for r in cur.fetchall()} | {str(x) for x in existing_ids}
+        batch = []
         for r in df.itertuples(index=False):
             rid = str(getattr(r, "reviewId", "") or "").strip()
             if not rid:
@@ -148,12 +163,15 @@ def add_reviews(df: pd.DataFrame, added_by: str, existing_ids: set[str]) -> tupl
                 continue
             pred = getattr(r, "svm_pred", None)
             pred = None if pred is None or pd.isna(pred) else int(pred)
-            clean = getattr(r, "clean_text", None)
-            cur.execute(
-                "INSERT INTO dashboard_reviews_new (review_id,app_name,score,review_at,content,clean_text,svm_pred,added_by,added_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                (rid, str(r.app_name), int(r.score), pd.Timestamp(r.at).to_pydatetime(), str(r.content), clean, pred, added_by, now),
-            )
+            clean = _safe_text(getattr(r, "clean_text", None))
+            batch.append((rid, str(r.app_name), int(r.score), pd.Timestamp(r.at).to_pydatetime(),
+                          _safe_text(r.content) or "", clean, pred, added_by, now))
             have.add(rid); saved += 1
+        # Insert per batch (bukan satu query per baris): jauh lebih cepat ke TiDB Cloud yang berjarak jauh.
+        sql = ("INSERT INTO dashboard_reviews_new (review_id,app_name,score,review_at,content,clean_text,"
+               "svm_pred,added_by,added_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)")
+        for i in range(0, len(batch), 500):
+            cur.executemany(sql, batch[i:i + 500])
         cur.close()
     return saved, skipped
 
