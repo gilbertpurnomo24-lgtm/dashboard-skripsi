@@ -97,8 +97,6 @@ def render(existing_ids: set[str], app_labels: dict[str, str], user: dict) -> No
         st.markdown("**Unggah CSV ulasan baru**")
         st.caption("Kolom wajib: `app_name` (Kredivo / AdaKami / Indodana), `at` (tanggal), `content` (teks ulasan), `score` (1-5). "
                    "Kolom `reviewId` opsional (dibuat otomatis kalau kosong).")
-        st.info(f"Hanya ulasan periode **{PERIOD_LABEL}** dari Kredivo, AdaKami, dan Indodana yang diterima. "
-                "Data tersimpan terpisah dan **tidak dipakai dashboard**, jadi hasil evaluasi tidak berubah.")
         with st.expander("Untuk apa dan bagaimana fitur ini?", expanded=False):
             st.markdown(
                 f"""
